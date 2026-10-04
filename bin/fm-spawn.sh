@@ -502,6 +502,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-busy-lib.sh"
 # shellcheck source=bin/fm-cursor-lib.sh
 . "$SCRIPT_DIR/fm-cursor-lib.sh"
+# shellcheck source=bin/fm-codex-lib.sh
+. "$SCRIPT_DIR/fm-codex-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
@@ -4400,6 +4402,17 @@ cursor)
   fi
   ;;
 gemini) LAUNCH=${LAUNCH//__GEMINISETTINGS__/"$(shell_quote "$STATE_REAL/$ID.gemini-settings.json")"} ;;
+codex)
+  if [ "${WINDOWS_HERDR_LEASE:-0}" = 1 ] && [ "$RAW_LAUNCH" = 0 ]; then
+    # npm's shim chain hides the worker from Herdr's foreground-process agent
+    # detection; bin/fm-codex-lib.sh owns why and how.
+    if CODEX_COMMAND=$(fm_codex_windows_native_command); then
+      LAUNCH=${LAUNCH/#codex /"$CODEX_COMMAND "}
+    else
+      echo "warning: the codex on PATH maps to no native codex.exe; launching bare 'codex', which Herdr will not list as an agent" >&2
+    fi
+  fi
+  ;;
 omp) LAUNCH=${LAUNCH//__OMPBIN__/"$(shell_quote "$OMP_BIN")"} ;;
 agy) LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"} ;;
 esac

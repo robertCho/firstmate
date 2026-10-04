@@ -28,11 +28,11 @@ Validation used the canonical lint, documentation audience check, ancestry regre
 The POSIX live ancestry fixtures skip on MSYS, and unchanged upstream Windows baselines reproduce failures in the broader Herdr mock, worktree-settle, and Codex hook-layer suites.
 These results do not establish full portable CI parity, Windows relaunch support, presentation workspace support, or support for other worker harnesses.
 
-## Windows Cursor scout and hook-free Codex visibility
+## Windows Cursor scout
 
-Verified on 2026-10-04 with Windows Git Bash, Cursor Agent CLI `2026.10.01-e373342`, Codex CLI `0.155.1`, Treehouse `2.3.0`, and Herdr `0.9.0` client/server (protocol `22`).
+Verified on 2026-10-04 with Windows Git Bash, Cursor Agent CLI `2026.10.01-e373342`, Treehouse `2.3.0`, and Herdr `0.9.0` client/server (protocol `22`).
 All live operations used named non-default sessions through `bin/fm-herdr-lab.sh`; guarded teardown passed its unchanged-default-session tripwire.
-The [Cursor harness reference](../../.agents/skills/harness-adapters/references/harness/cursor.md) owns the operating facts, and the [Codex reference](../../.agents/skills/harness-adapters/references/harness/codex.md#windows-herdr-visibility-limitation) owns the unresolved visibility limitation.
+The [Cursor harness reference](../../.agents/skills/harness-adapters/references/harness/cursor.md) owns the operating facts.
 
 Cursor's installed stable `.ps1` and `.cmd` launchers were readable but had no POSIX executable bit.
 The normal scout spawn resolved the PowerShell launcher, used the advertised `gpt-5.4-nano-low` model, and started processing its positional launch brief in the Treehouse-leased worktree.
@@ -54,18 +54,41 @@ The classifier needed JSON decoding and native/MSYS path normalization for the W
 Before terminal-input conversion was disabled, `/exit` arrived as `C:/Program Files/Git/exit` and became chat; the corrected transport delivered the exit command successfully.
 This verifies a fresh Windows scout launch and exit, not Windows primary, secondmate, or relaunch behavior.
 
-The separate Codex check used `--scout --harness codex --model gpt-5.6-luna --effort low --backend herdr`, retaining the ordinary worker `--disable hooks` protection.
-After the scratch repository's directory-trust prompt was accepted, Codex read its README and visibly completed `CODEX_WINDOWS_SMOKE_OK` without a hook-trust modal.
-However, `agent list` returned `"agents":[]`, and `pane list` reported `"agent_status":"unknown"`.
-Reporting its exact new CLI session with `pane report-agent-session`, source `herdr:codex`, and the session ID and transcript path populated `agent_session` with `agent=codex` and `source=herdr:codex` but left those recognition results unchanged.
-`fm-control.sh smoke exit` then returned `already-stopped smoke harness=codex backend=herdr` while the Codex UI was still running, so that result did not prove exit; guarded lab teardown ended the experiment.
-No global hook/integration configuration was edited, and no Codex session-binding workaround ships from this verification.
-The earlier Windows Codex observation above therefore does not establish recognition for this hook-disabled setup.
-
 Portable resolution/transport regressions and Windows transcript checks run with:
 
 ```sh
 bin/fm-test-run.sh tests/fm-cursor-harness.test.sh tests/fm-herdr-windows-input.test.sh
+```
+
+## Windows Codex worker recognition
+
+Verified on 2026-10-04 with Windows Git Bash, npm-installed Codex CLI `0.155.1`, Treehouse `2.3.0`, and Herdr `0.9.0` client/server (protocol `22`).
+All live operations used a named non-default session through `bin/fm-herdr-lab.sh`; guarded teardown passed its unchanged-default-session tripwire.
+The [Codex reference](../../.agents/skills/harness-adapters/references/harness/codex.md#windows-herdr-recognition) owns the operating facts.
+
+Herdr's Codex hook only reports a session identity; `agent` and `agent_status` come from the pane's foreground process and Herdr's own Codex screen rules.
+In one lab pane running Git Bash, `codex --disable hooks` through npm's POSIX shim left `pane process-info` reporting only `powershell.exe`, `agent list` empty, `agent_status` unknown, and `agent explain` returning `agent_not_found`.
+In an identical pane, the vendored `codex.exe` from the same npm package with `--disable hooks` was the foreground process, and `agent explain` matched Herdr's Codex detection manifest.
+This also explains the earlier hook-disabled failure: reporting the session alone did not change the foreground process.
+
+The normal scout spawn then launched the vendored `codex.exe` with `--model gpt-5.6-luna`, low effort, `--disable hooks`, and the turn-end `notify` program:
+
+```sh
+bin/fm-spawn.sh smoke "$LAB/project" --scout --harness codex --model gpt-5.6-luna --effort low --backend herdr
+"$HERDR_LAB_HELPER" run "$HERDR_LAB_SESSION" agent list
+bin/fm-control.sh smoke exit
+"$HERDR_LAB_HELPER" run "$HERDR_LAB_SESSION" pane process-info --pane "$pane"
+```
+
+`agent list` reported `codex` with `idle` on the directory-trust prompt, `working` once it was accepted, and `done` after the worker replied `CODEX_HERDR_SMOKE_OK`; no hook-trust modal appeared.
+The turn-end marker was touched, so `notify` still fires from the native launch.
+Control returned `stopped smoke harness=codex backend=herdr` with its endpoint and worktree fields, after which `agent list` was empty and the pane's foreground process was `powershell.exe`.
+This verifies a fresh Windows scout launch, status, and exit, not Windows primary, secondmate, or relaunch behavior.
+
+The resolution regression runs with:
+
+```sh
+bin/fm-test-run.sh tests/fm-codex-windows-native.test.sh
 ```
 
 Both passed on Windows; the Cursor suite explicitly skips its POSIX renamed-process and Node-to-shell ancestry fixtures there.

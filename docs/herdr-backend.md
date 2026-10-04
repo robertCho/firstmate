@@ -38,7 +38,7 @@ Real harness credential tests remain opt-in rather than part of default CI.
 The Windows compatibility path requires Git Bash, native symlink permission, and `MSYS=winsymlinks:nativestrict`.
 Use one canonical MSYS spelling of `FM_HOME` across Bash entrypoints and keep the private home outside the source checkout.
 Use native Windows `jq` with binary output (`jq --binary`) to avoid CRLF in parsed identifiers, and do not mix another MSYS runtime's utilities into Git Bash's `PATH`.
-Select the installed native `codex.exe` ahead of npm's POSIX shim: the shim's `exec` can sever Windows process ancestry and hide the worker from Herdr's agent inventory.
+Herdr recognizes a Windows agent from the pane's foreground process, which npm's POSIX shim for Codex hides, so ordinary Codex task launches start the native `codex.exe` behind that shim instead (`bin/fm-codex-lib.sh` owns the resolution).
 The fresh Windows task shell clears inherited foreign-harness markers with `unset` for the same reason, instead of adding an MSYS `env` process before the native harness.
 Claude hook commands keep their Bash parent alive on MSYS so native ownership checks can reach the primary process.
 On a slow Windows host, `FM_SESSION_START_TIMEOUT=240` gives the documented startup digest a larger bounded budget within the 300-second SessionStart hook deadline.
@@ -47,7 +47,8 @@ On Windows, ordinary Herdr task spawns acquire a durable Treehouse lease with th
 This avoids relying on `foreground_cwd`, which native Herdr 0.9.0 does not report for the nested Treehouse shell.
 The setup refuses an unexpected pane shell instead of typing PowerShell into an existing agent.
 Cursor scout launch, recognition, transcript busy/idle detection, and exit are also verified; its authenticated Windows CLI is discovered automatically without changing global configuration.
-The [Windows verification record](verification/runtime-backends.md#windows-cursor-scout-and-hook-free-codex-visibility) records that result and the remaining visibility limitation for hook-disabled Codex workers.
+Codex scout launch, recognition with Herdr's working and idle status, and exit are verified with the worker's hook layer still disabled.
+The [Windows verification record](verification/runtime-backends.md#windows-codex-worker-recognition) records both results.
 This path does not establish support for relaunches, secondmates, or additional worker harnesses.
 
 Set `config/herdr-presentation-spaces` to `off` on Git Bash's default `noacl` filesystem mounts.
