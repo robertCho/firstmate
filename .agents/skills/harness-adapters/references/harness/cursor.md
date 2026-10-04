@@ -1,16 +1,18 @@
 # Cursor Agent
 
 Verified for crew and scout work on tmux on 2026-08-11 and Herdr on 2026-08-12, and for secondmate and primary work on 2026-08-13, with Cursor Agent CLI 2026.08.11-e8db854.
+Windows Git Bash scout launch, Herdr recognition, transcript busy/idle classification, and control-plane exit were verified on 2026-10-04 with Cursor Agent CLI `2026.10.01-e373342` and Herdr `0.9.0` (protocol `22`).
+`../../../docs/verification/runtime-backends.md` records the Windows evidence and scope.
 Cross-harness provider and credential identity is owned by `references/common/model-and-effort.md`.
 
 ## Operating facts
 
 | Fact | Value |
 |---|---|
-| Binary | `fm_cursor_resolve_binary` in `../../../bin/fm-cursor-lib.sh` resolves stable launcher `cursor-agent` or legacy `agent`, never `cursor`; both symlink into `~/.local/share/cursor-agent/versions/<version>/cursor-agent`, whose target auto-update replaces. |
+| Binary | `fm_cursor_resolve_binary` in `../../../bin/fm-cursor-lib.sh` resolves stable launcher `cursor-agent` or legacy `agent`, never `cursor`; POSIX installs use versioned symlink targets, while Windows also searches readable `.ps1`/`.cmd` launchers on PATH and under `LOCALAPPDATA/cursor-agent`. |
 | Launch | Positional instructions with `--trust`, `--yolo`, optional `--model <model>`, and `--workspace <absolute-task-worktree>`, after clearing foreign primary markers. |
 | Models | Use current-account `cursor-agent --list-models` or legacy `agent --list-models`; the drifting observed list had only `cursor-grok-4.5-high` and `cursor-grok-4.5-high-fast` for Grok plus several `xhigh` ids, so choose a returned reasoning id and never assume low or medium Grok. |
-| Busy state | `../../../bin/fm-busy-lib.sh` folds the per-conversation transcript as `cursor-transcript`: `role:user` opens and typed `turn_ended` closes success or abort, covering manual interrupt; nothing is armed or seeded, and this backend-agnostic source was identical on tmux and Herdr. |
+| Busy state | `../../../bin/fm-busy-lib.sh` folds the per-conversation transcript as `cursor-transcript`: `role:user` opens and typed `turn_ended` closes success or abort, covering manual interrupt; Windows workspace bindings decode JSON backslashes and normalize native/MSYS paths with `jq` and `cygpath`. |
 | Exit command | `/exit`. |
 | Interrupt | Single Escape returns the placeholder with no clear key; control makes no cancellation claim because an aborted transcript close appeared within seconds in some runs and not within twenty in others. |
 | Skill invocation | `/<skill>`, for example `/no-mistakes`; Cursor discovers Firstmate's user skills. |
@@ -46,13 +48,18 @@ Submission also uses an idle-to-busy transition.
 Match stable token `ctrl+c to stop`, never spinner verbs that changed from `Working` to `Running` between turns.
 
 Confirmation is verified only on tmux and Herdr.
-Herdr reports Cursor `blocked` in every state, so its native idle path is unreachable; the composer path sees the mid-turn placeholder beside `ctrl+c to stop` as pending.
+In the 2026-08 verification, Herdr reported Cursor `blocked` in every state, making its native idle path unreachable; the composer path sees the mid-turn placeholder beside `ctrl+c to stop` as pending.
+Windows Herdr `0.9.0` also reported `working` and `idle`, while the transcript remained Firstmate's semantic state source.
 `../../../bin/backends/herdr.sh` baselines before Enter and confirms the footer transition, so an already-busy pane cannot confirm.
 
 Zellij, cmux, and Orca do not consult that footer.
 A typed-plane native invocation or explicit backend send lands but reports unconfirmed and exits nonzero; ordinary steering uses the durable inbox and exits zero at enqueue.
 Treat this as confirmation failure, not loss, because text lands and busy state comes from the transcript.
 Teaching those backends is separate cross-harness work requiring live checks.
+
+On Windows Herdr, launch clears inherited markers with a shell builtin to preserve native process ancestry, and PowerShell invokes the stable `.ps1` launcher directly.
+The Herdr transport preserves literal terminal input across Git Bash's path conversion; otherwise `/exit` arrives as a filesystem path and becomes a chat prompt.
+Windows primary, secondmate, and relaunch behavior was not verified by the scout check.
 
 Reverse-video placeholder remnants and Herdr half-block edges belong to `../../../bin/fm-composer-lib.sh`; without the edges a bare composer swallows the footer and idle reads pending.
 `../../../docs/verification/runtime-backends.md` owns captures.

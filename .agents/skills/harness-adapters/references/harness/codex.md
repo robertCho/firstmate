@@ -26,8 +26,17 @@ A second dialog, "Hooks need review - N hooks are new or changed", appears whene
 It is unanswerable rather than merely inconvenient: its selection starts on "Review hooks", which is neither trusting nor declining, and Firstmate's key plane carries Enter, Escape and Ctrl-C with no arrow navigation.
 Writing Codex's own trust store to pre-accept it would manufacture an operator consent that was never given.
 So crewmate and scout launches disable Codex's hook layer outright (`bin/fm-spawn.sh`'s launch template owns the flag), which is the opposite of `--dangerously-bypass-hook-trust` - that flag RUNS the untrusted hooks.
-A crewmate loses nothing: its turn-end signal is the `-c notify=` program on the same launch, and the Firstmate hooks in a project's `.codex/hooks.json` are primary-session infrastructure that stands down in a child worktree.
+A crewmate retains its turn-end signal through the `-c notify=` program on the same launch, and the Firstmate hooks in a project's `.codex/hooks.json` are primary-session infrastructure that stands down in a child worktree.
+Disabling hooks also disables third-party hook integrations; the Windows Herdr limitation below records an affected setup.
 A secondmate is a primary in its own home and keeps its hooks, so an unanswerable modal there is still possible and is the operator's own hook review to settle.
+
+## Windows Herdr visibility limitation
+
+On 2026-10-04, Codex CLI `0.155.1` workers launched with `--disable hooks` on Windows Herdr `0.9.0` completed their task while remaining absent from `agent list`, with `agent_status=unknown` in `pane list`.
+Reporting the exact new CLI session through Herdr's session-report API with source `herdr:codex` populated the pane's session identity but did not restore agent recognition.
+In this state `fm-control.sh exit` returned `already-stopped` despite a visibly running Codex UI; do not treat that result as proof of exit on the affected setup.
+Keep the hook-trust protection in place; this visibility problem remains a separate follow-up, with no session-binding workaround shipped.
+`../../../docs/verification/runtime-backends.md` records the evidence.
 
 ## Skill popup
 

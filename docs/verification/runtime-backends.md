@@ -28,6 +28,49 @@ Validation used the canonical lint, documentation audience check, ancestry regre
 The POSIX live ancestry fixtures skip on MSYS, and unchanged upstream Windows baselines reproduce failures in the broader Herdr mock, worktree-settle, and Codex hook-layer suites.
 These results do not establish full portable CI parity, Windows relaunch support, presentation workspace support, or support for other worker harnesses.
 
+## Windows Cursor scout and hook-free Codex visibility
+
+Verified on 2026-10-04 with Windows Git Bash, Cursor Agent CLI `2026.10.01-e373342`, Codex CLI `0.155.1`, Treehouse `2.3.0`, and Herdr `0.9.0` client/server (protocol `22`).
+All live operations used named non-default sessions through `bin/fm-herdr-lab.sh`; guarded teardown passed its unchanged-default-session tripwire.
+The [Cursor harness reference](../../.agents/skills/harness-adapters/references/harness/cursor.md) owns the operating facts, and the [Codex reference](../../.agents/skills/harness-adapters/references/harness/codex.md#windows-herdr-visibility-limitation) owns the unresolved visibility limitation.
+
+Cursor's installed stable `.ps1` and `.cmd` launchers were readable but had no POSIX executable bit.
+The normal scout spawn resolved the PowerShell launcher, used the advertised `gpt-5.4-nano-low` model, and started processing its positional launch brief in the Treehouse-leased worktree.
+The scout read its scratch README, waited in a shell command, and returned `CURSOR_WINDOWS_SMOKE_OK`.
+Herdr `agent list` identified `cursor`, and the semantic transcript fold observed the open and completed turn.
+These were the exercised entry points, with variables bound to the isolated lab home, project, pane, and session:
+
+```sh
+bin/fm-spawn.sh smoke "$LAB/project" --scout --harness cursor --model gpt-5.4-nano-low --backend herdr
+fm_busy_classify herdr "$HERDR_LAB_SESSION:$pane" cursor smoke "$FM_HOME/state"
+"$HERDR_LAB_HELPER" run "$HERDR_LAB_SESSION" agent list
+bin/fm-control.sh smoke exit
+"$HERDR_LAB_HELPER" run "$HERDR_LAB_SESSION" pane process-info --pane "$pane"
+```
+
+The semantic observations were exactly `busy cursor-transcript` and `idle cursor-transcript`.
+Control returned `stopped smoke harness=cursor backend=herdr` followed by its endpoint and worktree fields, and the post-exit process list contained only the original PowerShell shell.
+The classifier needed JSON decoding and native/MSYS path normalization for the Windows `.workspace-trusted` value.
+Before terminal-input conversion was disabled, `/exit` arrived as `C:/Program Files/Git/exit` and became chat; the corrected transport delivered the exit command successfully.
+This verifies a fresh Windows scout launch and exit, not Windows primary, secondmate, or relaunch behavior.
+
+The separate Codex check used `--scout --harness codex --model gpt-5.6-luna --effort low --backend herdr`, retaining the ordinary worker `--disable hooks` protection.
+After the scratch repository's directory-trust prompt was accepted, Codex read its README and visibly completed `CODEX_WINDOWS_SMOKE_OK` without a hook-trust modal.
+However, `agent list` returned `"agents":[]`, and `pane list` reported `"agent_status":"unknown"`.
+Reporting its exact new CLI session with `pane report-agent-session`, source `herdr:codex`, and the session ID and transcript path populated `agent_session` with `agent=codex` and `source=herdr:codex` but left those recognition results unchanged.
+`fm-control.sh smoke exit` then returned `already-stopped smoke harness=codex backend=herdr` while the Codex UI was still running, so that result did not prove exit; guarded lab teardown ended the experiment.
+No global hook/integration configuration was edited, and no Codex session-binding workaround ships from this verification.
+The earlier Windows Codex observation above therefore does not establish recognition for this hook-disabled setup.
+
+Portable resolution/transport regressions and Windows transcript checks run with:
+
+```sh
+bin/fm-test-run.sh tests/fm-cursor-harness.test.sh tests/fm-herdr-windows-input.test.sh
+```
+
+Both passed on Windows; the Cursor suite explicitly skips its POSIX renamed-process and Node-to-shell ancestry fixtures there.
+The unchanged pre-fix Cursor suite reproduced the renamed-process ancestry failure on this host.
+
 ## Harness detection precedence
 
 Firstmate's own harness comes from two kinds of evidence, and `bin/fm-harness.sh` owns how they combine: an environment marker names its harness, and the nearest harness process in the parent chain proves who owns the process tree.

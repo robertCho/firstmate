@@ -4387,7 +4387,18 @@ LAUNCH=${LAUNCH//__OMPWORKERCFG__/$sq_ompcfg}
 LAUNCH=${LAUNCH//__OPINPUT__/$sq_opinput}
 case "$HARNESS" in
 pi | pi-signed) LAUNCH=${LAUNCH//__PIBIN__/"$(shell_quote "$PI_BIN")"} ;;
-cursor) LAUNCH=${LAUNCH//__CURSORBIN__/"$(shell_quote "$CURSOR_BIN")"} ;;
+cursor)
+  fm_cursor_command_argv "$CURSOR_BIN"
+  CURSOR_COMMAND=
+  for CURSOR_ARG in "${FM_CURSOR_COMMAND[@]}"; do
+    CURSOR_COMMAND+="$(shell_quote "$CURSOR_ARG") "
+  done
+  LAUNCH=${LAUNCH//__CURSORBIN__/$CURSOR_COMMAND}
+  if [ "${WINDOWS_HERDR_LEASE:-0}" = 1 ]; then
+    # MSYS env exec breaks the native ancestry Herdr uses for detection.
+    LAUNCH=${LAUNCH/#env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_INVOKED_AS /unset CLAUDECODE PI_CODING_AGENT GROK_AGENT FM_PI_HARNESS GEMINI_CLI CURSOR_INVOKED_AS; }
+  fi
+  ;;
 gemini) LAUNCH=${LAUNCH//__GEMINISETTINGS__/"$(shell_quote "$STATE_REAL/$ID.gemini-settings.json")"} ;;
 omp) LAUNCH=${LAUNCH//__OMPBIN__/"$(shell_quote "$OMP_BIN")"} ;;
 agy) LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"} ;;

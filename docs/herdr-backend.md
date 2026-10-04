@@ -46,7 +46,9 @@ On a slow Windows host, `FM_SESSION_START_TIMEOUT=240` gives the documented star
 On Windows, ordinary Herdr task spawns acquire a durable Treehouse lease with the task ID, validate the isolated worktree through the existing ownership guards, and enter it in a newly allocated PowerShell pane before starting Git Bash.
 This avoids relying on `foreground_cwd`, which native Herdr 0.9.0 does not report for the nested Treehouse shell.
 The setup refuses an unexpected pane shell instead of typing PowerShell into an existing agent.
-This path does not establish support for relaunches, secondmates, or other worker harnesses.
+Cursor scout launch, recognition, transcript busy/idle detection, and exit are also verified; its authenticated Windows CLI is discovered automatically without changing global configuration.
+The [Windows verification record](verification/runtime-backends.md#windows-cursor-scout-and-hook-free-codex-visibility) records that result and the remaining visibility limitation for hook-disabled Codex workers.
+This path does not establish support for relaunches, secondmates, or additional worker harnesses.
 
 Set `config/herdr-presentation-spaces` to `off` on Git Bash's default `noacl` filesystem mounts.
 Those mounts cannot express the presentation namespace's required POSIX mode `700`.

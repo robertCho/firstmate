@@ -44,6 +44,36 @@
 # a spawn or a readiness check.
 FM_CURSOR_PROBE_TIMEOUT=${FM_CURSOR_PROBE_TIMEOUT:-10}
 
+fm_cursor_is_windows() {
+  case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac
+  return 1
+}
+
+# Windows script launchers are readable files, not POSIX executable files.
+fm_cursor_is_runnable() {  # <path>
+  [ -f "$1" ] || return 1
+  [ -x "$1" ] && return 0
+  if fm_cursor_is_windows; then
+    case "$1" in *.ps1|*.cmd) [ -r "$1" ]; return ;; esac
+  fi
+  return 1
+}
+
+# Build the argv used by both discovery probes and the interactive launch.
+# Prefer the stable PowerShell launcher on Windows: unlike cmd.exe it does not
+# impose the batch command-line length limit on positional instructions.
+# The array preserves spaces in launcher paths without evaluating shell text.
+fm_cursor_command_argv() {  # <launcher>
+  FM_CURSOR_COMMAND=("$1")
+  if fm_cursor_is_windows; then
+    case "$1" in
+      *.ps1)
+        FM_CURSOR_COMMAND=(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -m "$1")")
+        ;;
+    esac
+  fi
+}
+
 # Canonical absolute path for $1, or the input unchanged when it cannot be
 # resolved. Symlink resolution is what makes the structural signal work, since
 # both installed names are symlinks into Cursor's versioned install tree.
@@ -77,6 +107,9 @@ fm_cursor_path_is_cursor() {  # <path>
   [ -n "$path" ] || return 1
   canonical=$(fm_cursor_canonical_path "$path") || return 1
   case "${canonical##*/}" in cursor-agent) return 0 ;; esac
+  if fm_cursor_is_windows; then
+    case "${canonical##*/}" in cursor-agent.cmd|cursor-agent.ps1) return 0 ;; esac
+  fi
   case "$canonical" in */cursor-agent/versions/*/*) return 0 ;; esac
   return 1
 }
@@ -87,12 +120,13 @@ fm_cursor_path_is_cursor() {  # <path>
 fm_cursor_bounded_output() {  # <path> <args...>
   local path=$1 runner=
   shift
-  [ -n "$path" ] && [ -x "$path" ] || return 1
+  [ -n "$path" ] && fm_cursor_is_runnable "$path" || return 1
   if command -v timeout >/dev/null 2>&1; then runner=timeout
   elif command -v gtimeout >/dev/null 2>&1; then runner=gtimeout
   fi
   [ -n "$runner" ] || return 1
-  "$runner" "$FM_CURSOR_PROBE_TIMEOUT" "$path" "$@" 2>/dev/null
+  fm_cursor_command_argv "$path"
+  "$runner" "$FM_CURSOR_PROBE_TIMEOUT" "${FM_CURSOR_COMMAND[@]}" "$@" 2>/dev/null
 }
 
 fm_cursor_probe_is_cursor() {  # <path>
@@ -115,7 +149,7 @@ fm_cursor_probe_is_cursor() {  # <path>
 # prove itself Cursor, structurally or by the bounded probe.
 fm_cursor_verify_executable() {  # <path>
   local path=$1
-  [ -n "$path" ] && [ -x "$path" ] || return 1
+  [ -n "$path" ] && fm_cursor_is_runnable "$path" || return 1
   case "${path##*/}" in cursor-agent) return 0 ;; esac
   fm_cursor_path_is_cursor "$path" && return 0
   fm_cursor_probe_is_cursor "$path"
@@ -148,7 +182,9 @@ fm_cursor_catalog_has_model() {  # <model>
 #
 # Resolution order, shared by bin/fm-spawn.sh and bin/fm-remote-doctor.sh:
 # cursor-agent on PATH, `agent` on PATH, then the ~/.local/bin installs of
-# both. cursor-agent is preferred over the alias at every stage. The
+# both, then Windows launchers on PATH and under LOCALAPPDATA/cursor-agent.
+# PowerShell launchers precede batch wrappers in the Windows fallback.
+# cursor-agent is preferred over the alias at every stage. The
 # ~/.local/bin fallbacks exist because Cursor's user-local install is routinely
 # absent from a non-interactive login PATH. Every `agent` candidate passes
 # fm_cursor_verify_executable before it is accepted, so an unrelated executable
@@ -162,7 +198,7 @@ fm_cursor_catalog_has_model() {  # <model>
 # the stable launcher keeps a recorded launch command valid across an upgrade;
 # printing the canonical one would pin a task to a version that can vanish.
 fm_cursor_resolve_binary() {
-  local name candidate
+  local name candidate local_appdata
   for name in cursor-agent agent; do
     candidate=$(command -v "$name" 2>/dev/null || true)
     [ -n "$candidate" ] && [ -x "$candidate" ] || continue
@@ -180,7 +216,28 @@ fm_cursor_resolve_binary() {
       return 0
     fi
   done
-  echo "error: no verified cursor executable found; searched PATH for 'cursor-agent' and 'agent', plus '${HOME:-}/.local/bin/cursor-agent' and '${HOME:-}/.local/bin/agent'. A file named 'agent' is accepted only when it resolves into Cursor's install tree or its --help identifies the Cursor Agent CLI." >&2
+  if fm_cursor_is_windows; then
+    local_appdata=${LOCALAPPDATA:-${HOME:-}/AppData/Local}
+    local_appdata=$(cygpath -u "$local_appdata") || return 1
+    for name in cursor-agent.ps1 cursor-agent.cmd agent.ps1 agent.cmd; do
+      candidate=$(command -v "$name" 2>/dev/null || true)
+      [ -n "$candidate" ] || continue
+      fm_cursor_is_runnable "$candidate" || continue
+      if fm_cursor_verify_executable "$candidate"; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+    for name in cursor-agent.ps1 cursor-agent.cmd agent.ps1 agent.cmd; do
+      candidate="$local_appdata/cursor-agent/$name"
+      fm_cursor_is_runnable "$candidate" || continue
+      if fm_cursor_verify_executable "$candidate"; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+  fi
+  echo "error: no verified cursor executable found; searched PATH and '${HOME:-}/.local/bin' for 'cursor-agent' and 'agent', plus Windows .ps1/.cmd launchers on PATH and under LOCALAPPDATA/cursor-agent when applicable. A file named 'agent' is accepted only when it resolves into Cursor's install tree or its --help identifies the Cursor Agent CLI." >&2
   return 1
 }
 
@@ -240,4 +297,3 @@ fm_cursor_process_matches() {  # <comm> <args> [argv0]
   case "$comm" in */*) fm_cursor_path_is_cursor "$comm" && return 0 ;; esac
   return 1
 }
-

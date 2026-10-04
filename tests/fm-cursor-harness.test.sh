@@ -151,6 +151,50 @@ test_resolve_binary_prefers_stable_path() {
   pass "fm_cursor_resolve_binary: prints the stable launcher, not the versioned target"
 }
 
+test_resolve_windows_launchers() (
+  local base="$TMP_ROOT/windows launchers" out
+  mkdir -p "$base/bin" "$base/home" "$base/local/cursor-agent"
+  export HOME="$base/home" LOCALAPPDATA="$base/local"
+  export PATH="$base/bin:${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"
+  # Emulate only the host boundary; resolve real readable (non-executable)
+  # files and run probes through the same public argv interface as spawn.
+  fm_cursor_is_windows() { return 0; }
+  cygpath() { printf '%s\n' "$2"; }
+  export -f cygpath
+  cat > "$base/bin/powershell.exe" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = -NoProfile ] && [ "$2" = -ExecutionPolicy ] && [ "$3" = Bypass ] && [ "$4" = -File ] || exit 2
+case "$6" in
+  --help) cat "$5" ;;
+  --list-models) printf 'cheap-model - Cheap Model\n' ;;
+  *) exit 2 ;;
+esac
+EOF
+  chmod +x "$base/bin/powershell.exe"
+  printf 'Start the Cursor Agent\n' > "$base/local/cursor-agent/cursor-agent.ps1"
+  chmod 644 "$base/local/cursor-agent/cursor-agent.ps1"
+  out=$(fm_cursor_resolve_binary) || fail "LOCALAPPDATA PowerShell launcher must resolve without executable bit"
+  [ "$out" = "$base/local/cursor-agent/cursor-agent.ps1" ] || fail "wrong stable Windows launcher: $out"
+  fm_cursor_list_models "$out" | fm_cursor_catalog_has_model cheap-model || fail "PowerShell launcher must support model discovery"
+  rm "$base/local/cursor-agent/cursor-agent.ps1"
+  printf '@echo off\n' > "$base/local/cursor-agent/cursor-agent.cmd"
+  chmod 644 "$base/local/cursor-agent/cursor-agent.cmd"
+  out=$(fm_cursor_resolve_binary) || fail "readable batch launcher must resolve"
+  [ "$out" = "$base/local/cursor-agent/cursor-agent.cmd" ] || fail "batch fallback lost stable path"
+  printf 'Start the Cursor Agent\n' > "$base/bin/cursor-agent.ps1"
+  out=$(fm_cursor_resolve_binary) || fail "Windows PATH launcher must resolve"
+  [ "$out" = "$base/bin/cursor-agent.ps1" ] || fail "PATH must precede LOCALAPPDATA"
+  rm "$base/bin/cursor-agent.ps1" "$base/local/cursor-agent/cursor-agent.cmd"
+  printf 'unrelated\n' > "$base/bin/agent.ps1"
+  ! fm_cursor_resolve_binary >/dev/null 2>&1 || fail "unrelated agent.ps1 must be refused"
+  printf 'Start the Cursor Agent\n' > "$base/bin/agent.ps1"
+  out=$(fm_cursor_resolve_binary) || fail "Cursor-proven PowerShell alias must resolve"
+  [ "$out" = "$base/bin/agent.ps1" ] || fail "alias path must remain stable"
+  fm_cursor_is_windows() { return 1; }
+  ! fm_cursor_verify_executable "$out" || fail "non-executable Windows scripts must not be accepted on POSIX"
+  pass "Windows Cursor resolution: readable scripts, stable paths, PowerShell probes, and alias refusal"
+)
+
 # --- 2. tmux pane liveness ---------------------------------------------------
 
 test_tmux_classifies_cursor_pane_without_inferring_dead() {
@@ -204,6 +248,12 @@ test_cursor_marker_outranks_inherited_claudecode() {
         CURSOR_INVOKED_AS=something-else "$HARNESS")
   [ "$out" = claude ] \
     || fail "an unrelated CURSOR_* setting must not claim the cursor identity, got '$out'"
+  case "$(uname -s)" in
+    MINGW*|MSYS*)
+      pass "Cursor marker ordering (POSIX renamed-process ancestry fixture unavailable on Windows)"
+      return 0
+      ;;
+  esac
   # The ordering is a marker-layer tiebreak, not a licence to overrule the
   # process tree: with a real cursor-agent ancestor the two agree, and with a
   # real claude ancestor the retained cursor marker loses.
@@ -223,6 +273,12 @@ test_cursor_marker_outranks_inherited_claudecode() {
 }
 
 test_harness_ancestry_rejects_cursor_named_node_script() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*)
+      echo 'skip: POSIX Node-to-shell ancestry fixture is unavailable on Windows'
+      return 0
+      ;;
+  esac
   command -v node >/dev/null 2>&1 || return 0
   local helper="$TMP_ROOT/cursor-agent-helper.js" out
   cat > "$helper" <<'JS'
@@ -319,7 +375,9 @@ test_transcript_fold_ignores_lifecycle_tokens_in_message_text() {
   awk_bin=$(command -v awk) || fail "awk is required to exercise Cursor's fallback transcript parser"
   no_jq_bin="$TMP_ROOT/no-jq-bin"
   mkdir -p "$no_jq_bin"
-  ln -sf "$awk_bin" "$no_jq_bin/awk"
+  # Keep native Windows awk beside its runtime DLLs while hiding jq from PATH.
+  printf '#!/bin/bash\nexec "%s" "$@"\n' "$awk_bin" > "$no_jq_bin/awk"
+  chmod +x "$no_jq_bin/awk"
   out=$(PATH="$no_jq_bin" fm_busy_cursor_turn_state "$log")
   [ "$out" = busy ] \
     || fail "no-jq parser must keep an open turn busy after a malformed close, got '$out'"
@@ -394,6 +452,25 @@ test_transcript_binding_matches_workspace_exactly() {
   pass "cursor transcript binding: exact recorded workspacePath only, never a prefix or rebuilt slug"
 }
 
+test_transcript_windows_workspace_paths() {
+  case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *) return 0 ;; esac
+  local state proj workspace out
+  state=$(make_cursor_binding windows-path conv-win '{"role":"user"}
+')
+  proj="$(dirname "$state")/projects/some-opaque-slug-windows-path"
+  workspace="$(dirname "$state")/worktree"
+  jq -n --arg workspace "$(cygpath -aw "$workspace")" '{workspacePath:$workspace}' > "$proj/.workspace-trusted"
+  out=$(fm_busy_classify herdr none cursor task "$state")
+  [ "$out" = 'busy cursor-transcript' ] || fail "JSON-escaped Windows path must match MSYS workspace: $out"
+  printf '{"type":"turn_ended","status":"success"}\n' >> "$proj/agent-transcripts/conv-win/conv-win.jsonl"
+  out=$(fm_busy_classify herdr none cursor task "$state")
+  [ "$out" = 'idle cursor-transcript' ] || fail "Windows transcript must close the turn: $out"
+  jq -n --arg workspace "$(cygpath -aw "$workspace")-other" '{workspacePath:$workspace}' > "$proj/.workspace-trusted"
+  out=$(fm_busy_classify herdr none cursor task "$state")
+  [ "$out" = 'unknown cursor-transcript' ] || fail "Windows prefix mismatch must remain unknown: $out"
+  pass "Windows Cursor transcripts: escaped native paths match MSYS paths exactly"
+}
+
 test_transcript_fold_excludes_prior_conversations() {
   # A relaunch in a reused worktree must fold ITS turn, not its predecessor's.
   local state proj out
@@ -419,6 +496,7 @@ test_identity_accepts_cursor_shapes_rejects_lookalikes
 test_identity_signals_diverge
 test_verify_executable_refuses_unrelated_agent
 test_resolve_binary_prefers_stable_path
+test_resolve_windows_launchers
 test_tmux_classifies_cursor_pane_without_inferring_dead
 test_cursor_marker_outranks_inherited_claudecode
 test_harness_ancestry_rejects_cursor_named_node_script
@@ -427,4 +505,5 @@ test_transcript_fold_ignores_lifecycle_tokens_in_message_text
 test_transcript_fold_handles_partially_appended_records
 test_transcript_fold_is_unknown_never_idle_when_unresolvable
 test_transcript_binding_matches_workspace_exactly
+test_transcript_windows_workspace_paths
 test_transcript_fold_excludes_prior_conversations
