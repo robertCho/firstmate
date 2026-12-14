@@ -152,6 +152,10 @@ fm_backend_hc_cli() {  # <session> <args...>
   local session=$1
   shift
   fm_backend_hc_atom_valid "$session" || { echo "error: refusing hc session '$session'" >&2; return 1; }
+  local MSYS_NO_PATHCONV=${MSYS_NO_PATHCONV:-}
+  case "${1:-}" in
+    send) MSYS_NO_PATHCONV=1; export MSYS_NO_PATHCONV ;;
+  esac
   fm_backend_hc_env_run "$session" "$@" </dev/null
 }
 
@@ -260,8 +264,15 @@ fm_backend_hc_container_ensure() {
     || { echo "error: backend=hc selected but 'jq' is not installed (required to parse hc's JSON output)" >&2; return 1; }
   session=$(fm_backend_hc_session)
   fm_backend_hc_atom_valid "$session" || { echo "error: refusing hc session name '$session'" >&2; return 1; }
-  fm_backend_hc_cli "$session" server status --json >/dev/null 2>&1 \
-    || { echo "error: 'hc server status' failed for session '$session'; is herdr-core installed and startable?" >&2; return 1; }
+  if ! fm_backend_hc_cli "$session" server status --json >/dev/null 2>&1; then
+    # On Windows, `hc server status` does not auto-start a stopped core; start
+    # it explicitly and re-check status.
+    if fm_backend_hc_windows_host; then
+      fm_backend_hc_cli "$session" server start --json >/dev/null 2>&1 || true
+    fi
+    fm_backend_hc_cli "$session" server status --json >/dev/null 2>&1 \
+      || { echo "error: 'hc server status' failed for session '$session'; is herdr-core installed and startable?" >&2; return 1; }
+  fi
   gen=$(fm_backend_hc_hello "$session") || {
     echo "error: herdr-core session '$session' did not answer the hello handshake; is the core reachable?" >&2
     return 1
@@ -367,10 +378,23 @@ fm_backend_hc_send_text_line() {  # <target> <text> [expected-label]
 }
 
 fm_backend_hc_current_path() {  # <target> [expected-label]
-  local json
+  local json cwd resolved
   fm_backend_hc_target_ready "$1" "${2:-}" || return 0
   json=$(fm_backend_hc_get "$1") || return 0
-  printf '%s' "$json" | jq -r '.foreground.cwd // .cwd // empty' 2>/dev/null
+  cwd=$(printf '%s' "$json" | jq -r '.foreground.cwd // .cwd // empty' 2>/dev/null)
+  cwd=${cwd%$'\r'}
+  [ -n "$cwd" ] || return 0
+  if fm_backend_hc_windows_host; then
+    case "$cwd" in
+      [A-Za-z]:[\\/]*)
+        cwd=$(cygpath -u "$cwd" 2>/dev/null) || return 0
+        ;;
+    esac
+    if [ -d "$cwd" ]; then
+      resolved=$(CDPATH='' cd -- "$cwd" 2>/dev/null && pwd -P) && cwd=$resolved
+    fi
+  fi
+  printf '%s' "$cwd"
 }
 
 fm_backend_hc_composer_caps() {
