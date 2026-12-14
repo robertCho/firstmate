@@ -1002,6 +1002,9 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 }
 # shellcheck source=bin/fm-secondmate-nudge-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-nudge-lib.sh"
+# Cache Herdr server-running confirmation for 10s within one spawn so repeated
+# pre-write checks do not each pay a CLI round-trip + jq parse on slow hosts.
+: "${FM_BACKEND_HERDR_SERVER_CONFIRM_TTL:=10}"
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-kimi-trust-lib.sh
@@ -1016,6 +1019,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-polytoken-lib.sh"
 # shellcheck source=bin/fm-cursor-lib.sh
 . "$SCRIPT_DIR/fm-cursor-lib.sh"
+# shellcheck source=bin/fm-codex-lib.sh
+. "$SCRIPT_DIR/fm-codex-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
@@ -1742,7 +1747,15 @@ spawn_remote_secondmate() {
   fm_lock_release "$remote_lock" || true
   fm_lock_release "$registry_lock" || true
   fm_lock_release "$SPAWN_TASK_LOCK" || true
-  "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+  if [ "${FM_HOME_SUMMARY_SYNC:-0}" = 1 ]; then
+    "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+  else
+    _fm_hs_mon=0
+    case $- in *m*) _fm_hs_mon=1 ;; esac
+    set -m 2>/dev/null || true
+    FM_HOME_SUMMARY_IF_IDLE=1 nohup "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >/dev/null 2>&1 &
+    [ "$_fm_hs_mon" -eq 1 ] || set +m 2>/dev/null || true
+  fi
   if ! "$SCRIPT_DIR/fm-procevent-remote-reply.sh" arm "$id" >/dev/null; then
     echo "error: remote secondmate $id launched, but its reply source could not be armed; endpoint metadata is preserved" >&2
     return 1
@@ -5180,6 +5193,14 @@ spawn_lease_task_slot() {
     echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS${T:+; $(spawn_endpoint_hint)}" >&2
     exit 1
   }
+  case "${_FM_UNAME:-$(uname -s 2>/dev/null || true)}" in
+    MINGW*|MSYS*)
+      WT=$(cygpath -u "${WT//$'\r'/}") || {
+        echo "error: could not normalize Windows worktree path '$WT' for $ID" >&2
+        exit 1
+      }
+      ;;
+  esac
   [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
 }
 
@@ -5798,6 +5819,10 @@ spawn_enter_recorded_worktree() {
   # T3 starts the agent in the leased worktree its thread launch bound;
   # there is no shell endpoint to receive a cd command.
   [ "$BACKEND" = t3code ] && return 0
+  if [ "${WINDOWS_HERDR_LEASE:-0}" = 1 ]; then
+    fm_backend_herdr_enter_windows_worktree "$T" "$WT" || exit 1
+    return 0
+  fi
   spawn_send_text_line "$WT_TARGET" "cd -- $(shell_quote "$WT")" || {
     echo "error: task $ID's endpoint could not be moved into its recorded worktree '$WT'; refusing to launch outside the copy holding its work" >&2
     exit 1
@@ -5811,6 +5836,11 @@ spawn_assert_agent_worktree() {
   local expected seen i last_poll=19 agent_status
   [ "$KIND" = secondmate ] && return 0
   case "$BACKEND" in orca|t3code) return 0 ;; esac
+  # On native Windows Herdr, fm_backend_herdr_enter_windows_worktree verified a
+  # fresh PowerShell pane and ran Set-Location -LiteralPath with Stop before
+  # starting Git Bash; native Herdr 0.9.0 does not expose foreground_cwd for
+  # that nested Git Bash shell.
+  [ "${WINDOWS_HERDR_LEASE:-0}" = 1 ] && return 0
   expected=$(real_path_or_raw "$WT")
   # The out-of-pane Herdr lease no longer waits for the new shell to process
   # treehouse get. Allow its former minute of startup tolerance here, and
@@ -6394,6 +6424,10 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   if [ "$BACKEND" = t3code ]; then
     :
   elif [ "$BACKEND" = herdr ]; then
+    WINDOWS_HERDR_LEASE=0
+    case "${_FM_UNAME:-$(uname -s 2>/dev/null || true)}" in
+      MINGW*|MSYS*) WINDOWS_HERDR_LEASE=1 ;;
+    esac
     spawn_lease_task_slot
     HERDR_LEASED=1
     validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
@@ -7835,7 +7869,15 @@ if [ "$SPAWN_TASK_SET_LOCK_HELD" = 1 ]; then
   SPAWN_TASK_SET_LOCK_HELD=0
   fm_lock_release "$SPAWN_TASK_SET_LOCK"
 fi
-"$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+if [ "${FM_HOME_SUMMARY_SYNC:-0}" = 1 ]; then
+  "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+else
+  _fm_hs_mon=0
+  case $- in *m*) _fm_hs_mon=1 ;; esac
+  set -m 2>/dev/null || true
+  FM_HOME_SUMMARY_IF_IDLE=1 nohup "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >/dev/null 2>&1 &
+  [ "$_fm_hs_mon" -eq 1 ] || set +m 2>/dev/null || true
+fi
 [ "$BACKEND" = orca ] && ORCA_ABORT_CLEANUP=0
 
 sq_brief=$(shell_quote "$BRIEF")
@@ -7903,7 +7945,29 @@ LAUNCH=${LAUNCH//__OMPWORKERCFG__/$sq_ompcfg}
 LAUNCH=${LAUNCH//__OPINPUT__/$sq_opinput}
 case "$HARNESS" in
 pi | pi-signed) LAUNCH=${LAUNCH//__PIBIN__/"$(shell_quote "$PI_BIN")"} ;;
-cursor) LAUNCH=${LAUNCH//__CURSORBIN__/"$(shell_quote "$CURSOR_BIN")"} ;;
+cursor)
+  fm_cursor_command_argv "$CURSOR_BIN"
+  CURSOR_COMMAND=
+  for CURSOR_ARG in "${FM_CURSOR_COMMAND[@]}"; do
+    CURSOR_COMMAND+="$(shell_quote "$CURSOR_ARG") "
+  done
+  LAUNCH=${LAUNCH//__CURSORBIN__/$CURSOR_COMMAND}
+  if [ "${WINDOWS_HERDR_LEASE:-0}" = 1 ]; then
+    # MSYS env exec breaks the native ancestry Herdr uses for detection.
+    LAUNCH=${LAUNCH/#env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u GEMINI_CLI -u CURSOR_INVOKED_AS /unset CLAUDECODE PI_CODING_AGENT GROK_AGENT FM_PI_HARNESS GEMINI_CLI CURSOR_INVOKED_AS; }
+  fi
+  ;;
+codex)
+  if [ "${WINDOWS_HERDR_LEASE:-0}" = 1 ] && [ "$RAW_LAUNCH" = 0 ]; then
+    # npm's shim chain hides the worker from Herdr's foreground-process agent
+    # detection; bin/fm-codex-lib.sh owns why and how.
+    if CODEX_COMMAND=$(fm_codex_windows_native_command); then
+      LAUNCH=${LAUNCH/#codex /"$CODEX_COMMAND "}
+    else
+      echo "warning: the codex on PATH maps to no native codex.exe; launching bare 'codex', which Herdr will not list as an agent" >&2
+    fi
+  fi
+  ;;
 gemini) LAUNCH=${LAUNCH//__GEMINISETTINGS__/"$(shell_quote "$STATE_REAL/$ID.gemini-settings.json")"} ;;
 omp)
   LAUNCH=${LAUNCH//__OMPBIN__/"$(shell_quote "$OMP_BIN")"}
@@ -8009,7 +8073,14 @@ case "$LAUNCH" in
 esac
 case "$HARNESS" in
 claude | codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo | agy | devin | commandcode | cortex | kiro | hermes | abacusai)
-  LAUNCH="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI $LAUNCH"
+  if [ "${WINDOWS_HERDR_LEASE:-0}" = 1 ]; then
+    # This is a newly allocated private shell. MSYS env's exec severs the
+    # native parent chain Herdr uses to recognize an agent; a shell builtin
+    # clears the same inherited markers without that process boundary.
+    LAUNCH="unset CURSOR_AGENT CURSOR_INVOKED_AS GEMINI_CLI; $LAUNCH"
+  else
+    LAUNCH="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI $LAUNCH"
+  fi
   ;;
 esac
 # Crewmate panes are created by a long-lived tmux/herdr daemon that does not

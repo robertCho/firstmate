@@ -53,6 +53,37 @@
 # a spawn or a readiness check.
 FM_CURSOR_PROBE_TIMEOUT=${FM_CURSOR_PROBE_TIMEOUT:-10}
 
+_FM_CURSOR_UNAME=${_FM_UNAME:-$(uname -s 2>/dev/null || true)}
+fm_cursor_is_windows() {
+  case "$_FM_CURSOR_UNAME" in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac
+  return 1
+}
+
+# Windows script launchers are readable files, not POSIX executable files.
+fm_cursor_is_runnable() {  # <path>
+  [ -f "$1" ] || return 1
+  [ -x "$1" ] && return 0
+  if fm_cursor_is_windows; then
+    case "$1" in *.ps1|*.cmd) [ -r "$1" ]; return ;; esac
+  fi
+  return 1
+}
+
+# Build the argv used by both discovery probes and the interactive launch.
+# Prefer the stable PowerShell launcher on Windows: unlike cmd.exe it does not
+# impose the batch command-line length limit on positional instructions.
+# The array preserves spaces in launcher paths without evaluating shell text.
+fm_cursor_command_argv() {  # <launcher>
+  FM_CURSOR_COMMAND=("$1")
+  if fm_cursor_is_windows; then
+    case "$1" in
+      *.ps1)
+        FM_CURSOR_COMMAND=(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -m "$1")")
+        ;;
+    esac
+  fi
+}
+
 # bin/fm-timeout-lib.sh is the single owner of bounded execution. It is loaded
 # only when a probe actually runs, so the hook and process-scan consumers that
 # source this file never depend on it. It declares set -u for its own hygiene;
@@ -103,8 +134,19 @@ fm_cursor_canonical_path() {  # <path>
 fm_cursor_path_is_cursor() {  # <path>
   local path=$1 canonical
   [ -n "$path" ] || return 1
+  # Fast-path reject non-symlink paths that carry no cursor-agent component so
+  # every unrelated process hop in an ancestry walk avoids subshell canonicalization.
+  if [ ! -L "$path" ]; then
+    case "$path" in
+      *cursor-agent*) ;;
+      *) return 1 ;;
+    esac
+  fi
   canonical=$(fm_cursor_canonical_path "$path") || return 1
   case "${canonical##*/}" in cursor-agent) return 0 ;; esac
+  if fm_cursor_is_windows; then
+    case "${canonical##*/}" in cursor-agent.cmd|cursor-agent.ps1) return 0 ;; esac
+  fi
   case "$canonical" in */cursor-agent/versions/*/*) return 0 ;; esac
   return 1
 }
@@ -115,8 +157,9 @@ fm_cursor_path_is_cursor() {  # <path>
 fm_cursor_bounded_output() {  # <path> <args...>
   local path=$1
   shift
-  [ -n "$path" ] && [ -x "$path" ] || return 1
-  fm_cursor_run_timed "$FM_CURSOR_PROBE_TIMEOUT" "$path" "$@" 2>/dev/null
+  [ -n "$path" ] && fm_cursor_is_runnable "$path" || return 1
+  fm_cursor_command_argv "$path"
+  fm_cursor_run_timed "$FM_CURSOR_PROBE_TIMEOUT" "${FM_CURSOR_COMMAND[@]}" "$@" 2>/dev/null
 }
 
 fm_cursor_help_marks_cursor() {  # <help-text>
@@ -153,10 +196,11 @@ fm_cursor_help_is_ide_shim_refusal() {  # <help-text>
 # refused without retrying. Structure alone never launches.
 fm_cursor_verify_executable() {  # <path>
   local path=$1 out rc=0
-  [ -n "$path" ] && [ -x "$path" ] || return 1
+  [ -n "$path" ] && fm_cursor_is_runnable "$path" || return 1
+  fm_cursor_command_argv "$path"
   # Keep stderr: the broken IDE shim prints only there. stdout-only capture
   # would hide the refusal text on a future exit-0 variant of the same file.
-  out=$(fm_cursor_run_timed "$FM_CURSOR_PROBE_TIMEOUT" "$path" --help 2>&1) || rc=$?
+  out=$(fm_cursor_run_timed "$FM_CURSOR_PROBE_TIMEOUT" "${FM_CURSOR_COMMAND[@]}" --help 2>&1) || rc=$?
   if [ "$rc" -eq 0 ]; then
     fm_cursor_help_marks_cursor "$out" && return 0
     fm_cursor_help_is_ide_shim_refusal "$out" && return 1
@@ -212,7 +256,7 @@ fm_cursor_catalog_has_model() {  # <model>
 # the stable launcher keeps a recorded launch command valid across an upgrade;
 # printing the canonical one would pin a task to a version that can vanish.
 fm_cursor_resolve_binary() {
-  local name candidate
+  local name candidate local_appdata
   for name in cursor-agent agent; do
     candidate=$(command -v "$name" 2>/dev/null || true)
     [ -n "$candidate" ] && [ -x "$candidate" ] || continue
@@ -230,7 +274,28 @@ fm_cursor_resolve_binary() {
       return 0
     fi
   done
-  echo "error: no verified cursor executable found; searched PATH for 'cursor-agent' and 'agent', plus '${HOME:-}/.local/bin/cursor-agent' and '${HOME:-}/.local/bin/agent'. Every candidate must pass one bounded --help probe: Cursor Agent CLI identity, or a canonical cursor-agent name or Cursor versioned install-tree path with a successful, non-empty, non-refusal response. A name or install-tree match alone is never enough." >&2
+  if fm_cursor_is_windows; then
+    local_appdata=${LOCALAPPDATA:-${HOME:-}/AppData/Local}
+    local_appdata=$(cygpath -u "$local_appdata") || return 1
+    for name in cursor-agent.ps1 cursor-agent.cmd agent.ps1 agent.cmd; do
+      candidate=$(command -v "$name" 2>/dev/null || true)
+      [ -n "$candidate" ] || continue
+      fm_cursor_is_runnable "$candidate" || continue
+      if fm_cursor_verify_executable "$candidate"; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+    for name in cursor-agent.ps1 cursor-agent.cmd agent.ps1 agent.cmd; do
+      candidate="$local_appdata/cursor-agent/$name"
+      fm_cursor_is_runnable "$candidate" || continue
+      if fm_cursor_verify_executable "$candidate"; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+  fi
+  echo "error: no verified cursor executable found; searched PATH and '${HOME:-}/.local/bin' for 'cursor-agent' and 'agent', plus Windows .ps1/.cmd launchers on PATH and under LOCALAPPDATA/cursor-agent when applicable. Every candidate must pass one bounded --help probe: Cursor Agent CLI identity, or a canonical cursor-agent name or Cursor versioned install-tree path with a successful, non-empty, non-refusal response. A name or install-tree match alone is never enough." >&2
   return 1
 }
 
@@ -271,10 +336,14 @@ fm_cursor_argv0_is_cursor() {  # <argv0>
 # basename merely happens to be `agent`; any path with an `agent/` directory
 # component that is running something else.
 fm_cursor_process_matches() {  # <comm> <args> [argv0]
-  local comm=$1 argv0=${3:-} base
+  local comm=$1 argv0=${3:-} base trimmed
   [ -n "$comm" ] || [ -n "$argv0" ] || return 1
   argv0=${argv0:-$comm}
-  base=$(basename -- "$comm")
+  trimmed=$comm
+  while [ "${trimmed%/}" != "$trimmed" ] && [ -n "${trimmed%/}" ]; do
+    trimmed=${trimmed%/}
+  done
+  base=${trimmed##*/}
   base=${base#-}
   case "$base" in
     cursor-agent) return 0 ;;

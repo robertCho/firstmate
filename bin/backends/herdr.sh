@@ -384,6 +384,13 @@ fm_backend_herdr_workspace_label() {
 fm_backend_herdr_cli() {  # <session> <herdr-subcommand-and-args...>
   local session=$1 rc=0 err failed_bin selected_bin client_bin
   shift
+  # Terminal input is protocol data, including literal /exit and /quit.
+  # Preserve it across Git Bash's native boundary; filesystem operations such
+  # as workspace create --cwd retain the ordinary path conversion.
+  local MSYS_NO_PATHCONV=${MSYS_NO_PATHCONV:-}
+  case "$1 ${2:-}" in
+    'pane send-text'|'pane run') MSYS_NO_PATHCONV=1; export MSYS_NO_PATHCONV ;;
+  esac
   client_bin=$(fm_backend_herdr_cli_client "$session")
   # stderr is buffered (stdout streams untouched) so a protocol_mismatch
   # refusal can be recognized and retried once on a compatible client; see
@@ -527,10 +534,12 @@ fm_backend_herdr_tool_check() {
 # .client.protocol; client info is session-independent, unlike .server).
 fm_backend_herdr_version_check() {
   fm_backend_herdr_tool_check || return 1
-  local status protocol version
+  local status protocol version fields
   status=$(herdr status --json 2>/dev/null) || { echo "error: 'herdr status --json' failed; is herdr installed correctly?" >&2; return 1; }
-  protocol=$(printf '%s' "$status" | jq -r '.client.protocol // empty' 2>/dev/null)
-  version=$(printf '%s' "$status" | jq -r '.client.version // empty' 2>/dev/null)
+  fields=$(printf '%s' "$status" | jq -r '[(.client.protocol // "" | tostring), (.client.version // "" | tostring)] | join("\t")' 2>/dev/null) || fields=
+  protocol=${fields%%$'\t'*}
+  version=
+  [ "$fields" = "$protocol" ] || version=${fields#*$'\t'}
   case "$protocol" in
     ''|*[!0-9]*)
       echo "error: could not read herdr client protocol from 'herdr status --json'; refusing to use an unverified herdr build" >&2
@@ -1760,18 +1769,38 @@ fm_backend_herdr_session_leader() {  # <command...>
 # apart, until the replacement marker is gone and the server reports running,
 # and fails naming the replacement or the owner otherwise. A replacement marker that
 # clears with no owner marker hands back to the Firstmate-owned start below.
+: "${FM_BACKEND_HERDR_SERVER_CONFIRM_TTL:=0}"
+FM_BACKEND_HERDR_SERVER_CONFIRMED_SESSION=
+FM_BACKEND_HERDR_SERVER_CONFIRMED_AT=0
 fm_backend_herdr_server_ensure() {  # <session>
-  local session=$1 status running socket out i dir owner_marker replacing_marker owner polls=60
+  local session=$1 status running socket out i dir owner_marker replacing_marker owner polls=60 fields
+  if [ -n "$FM_BACKEND_HERDR_SERVER_CONFIRMED_SESSION" ] &&
+    [ "$FM_BACKEND_HERDR_SERVER_CONFIRMED_SESSION" = "$session" ] &&
+    [ $((SECONDS - FM_BACKEND_HERDR_SERVER_CONFIRMED_AT)) -lt "$FM_BACKEND_HERDR_SERVER_CONFIRM_TTL" ]; then
+    return 0
+  fi
+  FM_BACKEND_HERDR_SERVER_CONFIRMED_SESSION=
   status=$(fm_backend_herdr_cli "$session" status --json 2>/dev/null)
-  running=$(printf '%s' "$status" | jq -r '.server.running // false' 2>/dev/null)
-  socket=$(printf '%s' "$status" | jq -r '.server.socket // empty' 2>/dev/null)
+  fields=$(printf '%s' "$status" | jq -r '[((.server.running // false) | tostring), (.server.socket // "")] | join("\t")' 2>/dev/null) || fields=
+  running=${fields%%$'\t'*}
+  socket=
+  [ "$fields" = "$running" ] || socket=${fields#*$'\t'}
   if [ -z "$socket" ]; then
-    [ "$running" = "true" ] && return 0
+    if [ "$running" = "true" ]; then
+      FM_BACKEND_HERDR_SERVER_CONFIRMED_SESSION=$session
+      FM_BACKEND_HERDR_SERVER_CONFIRMED_AT=$SECONDS
+      return 0
+    fi
   else
-    dir=$(dirname "$socket")
+    dir=${socket%/*}
+    [ "$dir" != "$socket" ] || dir=.
     owner_marker="$dir/$FM_BACKEND_HERDR_SERVER_OWNER_MARKER"
     replacing_marker="$dir/$FM_BACKEND_HERDR_SERVER_REPLACING_MARKER"
-    [ "$running" = "true" ] && [ ! -e "$replacing_marker" ] && return 0
+    if [ "$running" = "true" ] && [ ! -e "$replacing_marker" ]; then
+      FM_BACKEND_HERDR_SERVER_CONFIRMED_SESSION=$session
+      FM_BACKEND_HERDR_SERVER_CONFIRMED_AT=$SECONDS
+      return 0
+    fi
     i=0
     while [ -e "$owner_marker" ] || [ -e "$replacing_marker" ]; do
       if [ "$i" -ge "$polls" ]; then
@@ -3250,6 +3279,27 @@ fm_backend_herdr_target_ready() {  # <target>
 # `.result.pane.foreground_cwd` tracks the ACTUALLY RUNNING foreground
 # process's cwd instead, which is what changes when `treehouse get` enters its
 # worktree subshell - confirmed live against a real treehouse acquisition.
+fm_backend_herdr_enter_windows_worktree() {  # <target> <validated-worktree>
+  local target=$1 worktree=$2 info shell bash_path native_path native_worktree command
+  fm_backend_herdr_target_ready "$target" || return 1
+  info=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane process-info --pane "$FM_BACKEND_HERDR_PANE") || return 1
+  shell=$(printf '%s' "$info" | jq -r '.result.process_info.foreground_processes[0].name // empty')
+  case "$shell" in
+    powershell.exe|pwsh.exe) ;;
+    *) echo "error: Windows Herdr worktree entry requires a fresh PowerShell pane; got $shell" >&2; return 1 ;;
+  esac
+  bash_path=$(cygpath -m "$(command -v bash)") || return 1
+  native_path=$(cygpath -wp "$PATH") || return 1
+  native_worktree=$(cygpath -m "$worktree") || return 1
+  # PowerShell literal quoting. Only a newly allocated, validated task pane
+  # reaches this helper; never send shell setup to an existing agent.
+  bash_path=${bash_path//\'/\'\'}
+  native_path=${native_path//\'/\'\'}
+  native_worktree=${native_worktree//\'/\'\'}
+  command="\$ErrorActionPreference='Stop'; \$env:MSYS='winsymlinks:nativestrict'; \$env:PATH='$native_path'; \$env:SHELL='$bash_path'; Set-Location -LiteralPath '$native_worktree'; & '$bash_path' --noprofile --norc -i"
+  fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane run "$FM_BACKEND_HERDR_PANE" "$command" >/dev/null || return 1
+}
+
 fm_backend_herdr_current_path() {  # <target>
   fm_backend_herdr_target_ready "$1" || return 0
   fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane get "$FM_BACKEND_HERDR_PANE" 2>/dev/null \

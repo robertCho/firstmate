@@ -806,12 +806,28 @@ fm_busy_cursor_binding_field() {  # <state-dir> <id> <key>
 # .workspace-trusted workspacePath is exactly <workspace-root>. Exact-match
 # only: a prefix or slug comparison would bind a nested worktree to its parent.
 fm_busy_cursor_project_dir() {  # <projects-root> <workspace-root>
-  local root=$1 want=$2 marker dir path
+  local root=$1 want=$2 marker dir path windows=0
   [ -d "$root" ] || return 1
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      windows=1
+      want=$(cygpath -am "$want") || return 1
+      ;;
+  esac
   for marker in "$root"/*/.workspace-trusted; do
     [ -f "$marker" ] || continue
-    path=$(LC_ALL=C sed -n 's/.*"workspacePath"[[:space:]]*:[[:space:]]*"\(.*\)".*/\1/p' "$marker" | head -1)
+    if command -v jq >/dev/null 2>&1; then
+      path=$(jq -er '.workspacePath | select(type == "string")' "$marker" 2>/dev/null) || continue
+      path=${path%$'\r'}
+    else
+      # The legacy POSIX fallback cannot decode Windows JSON backslashes.
+      [ "$windows" = 0 ] || return 1
+      path=$(LC_ALL=C sed -n 's/.*"workspacePath"[[:space:]]*:[[:space:]]*"\(.*\)".*/\1/p' "$marker" | head -1)
+    fi
     [ -n "$path" ] || continue
+    if [ "$windows" = 1 ]; then
+      path=$(cygpath -am "$path") || continue
+    fi
     [ "$path" = "$want" ] || continue
     dir=${marker%/.workspace-trusted}
     printf '%s' "$dir"
