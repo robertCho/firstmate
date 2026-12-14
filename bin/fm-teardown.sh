@@ -1267,7 +1267,15 @@ else
   remote_teardown_rc=$?
 fi
 if [ "$remote_teardown_rc" -eq 0 ] || [ "$remote_teardown_rc" -eq "$TEARDOWN_LOST_SLOT_EXIT" ]; then
-  "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+  if [ "${FM_HOME_SUMMARY_SYNC:-0}" = 1 ]; then
+    "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+  else
+    _fm_hs_mon=0
+    case $- in *m*) _fm_hs_mon=1 ;; esac
+    set -m 2>/dev/null || true
+    FM_HOME_SUMMARY_IF_IDLE=1 nohup "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >/dev/null 2>&1 &
+    [ "$_fm_hs_mon" -eq 1 ] || set +m 2>/dev/null || true
+  fi
   exit "$remote_teardown_rc"
 fi
 [ "$remote_teardown_rc" -eq 3 ] || exit "$remote_teardown_rc"
@@ -4384,7 +4392,15 @@ fi
 # A secondmate retirement may remove the home containing an overridden control
 # state directory. Do not let the side-band refresh recreate that retired home.
 if [ -d "$STATE" ]; then
-  "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+  if [ "${FM_HOME_SUMMARY_SYNC:-0}" = 1 ]; then
+    "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+  else
+    _fm_hs_mon=0
+    case $- in *m*) _fm_hs_mon=1 ;; esac
+    set -m 2>/dev/null || true
+    FM_HOME_SUMMARY_IF_IDLE=1 nohup "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >/dev/null 2>&1 &
+    [ "$_fm_hs_mon" -eq 1 ] || set +m 2>/dev/null || true
+  fi
 fi
 if [ "$TEARDOWN_POOL_SLOT_LOST" = 1 ]; then
   echo "teardown $ID finished its cleanup and removed its task record, but a returned pool slot did not come back clean (see the warning above); clear those paths so the pool can reuse the slot" >&2
