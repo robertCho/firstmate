@@ -337,6 +337,66 @@ harness_process_verdict() {  # <pid>
   esac
 }
 
+# Windows-native parent-chain fallback for Git Bash/MSYS, where ps -o is
+# unsupported and Cygwin's process table stops at PPID=1.
+harness_ancestry_windows() {
+  local helper cur=$$ hop=0 ppid winpid boundary=0 chain pid raw_exe path base
+  case "$(uname -s 2>/dev/null || true)" in
+    CYGWIN*|MINGW*|MSYS*) ;;
+    *) return 0 ;;
+  esac
+  helper="${SCRIPT_DIR:-.}/fm-win-ancestry.py"
+  [ -r "$helper" ] && command -v python3 >/dev/null 2>&1 || return 0
+  if [ -r "/proc/$cur/winpid" ] && [ -r "/proc/$cur/ppid" ]; then
+    while [ "$hop" -lt "$HARNESS_ANCESTRY_HOPS" ]; do
+      IFS= read -r ppid < "/proc/$cur/ppid" 2>/dev/null || break
+      IFS= read -r winpid < "/proc/$cur/winpid" 2>/dev/null || break
+      ppid=${ppid%$'\r'}
+      winpid=${winpid%$'\r'}
+      case "$ppid" in
+        0|1) boundary=1; break ;;
+        ''|*[!0-9]*) break ;;
+      esac
+      cur=$ppid
+      hop=$((hop + 1))
+    done
+  fi
+  [ "$boundary" -eq 1 ] && [ -n "$winpid" ] || return 0
+  chain=$(python3 "$helper" "$winpid" 2>/dev/null | tr -d '\r') || return 0
+  while IFS=$'\t' read -r pid raw_exe; do
+    [ -n "$raw_exe" ] || continue
+    path=${raw_exe//\\//}
+    case "$path" in *.[eE][xX][eE]) path=${path%????} ;; esac
+    base=${path##*/}
+    if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ]; then
+      base=${base,,}
+    else
+      base=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
+    fi
+    case "$base" in
+      claude) echo "comm claude"; return 0 ;;
+      codex) echo "comm codex"; return 0 ;;
+      opencode) echo "comm opencode"; return 0 ;;
+      grok) echo "comm grok"; return 0 ;;
+      kimi) echo "comm kimi"; return 0 ;;
+      pi-signed) echo "comm pi-signed"; return 0 ;;
+      pi) echo "comm pi"; return 0 ;;
+      omp) echo "comm omp"; return 0 ;;
+      agy|antigravity) echo "comm agy"; return 0 ;;
+      cursor-agent) echo "comm cursor"; return 0 ;;
+    esac
+    case "/$path/" in
+      */claude/*) echo "comm claude"; return 0 ;;
+      */codex/*) echo "comm codex"; return 0 ;;
+      */cursor-agent/versions/*) echo "comm cursor"; return 0 ;;
+      */antigravity-cli/*) echo "comm agy"; return 0 ;;
+    esac
+  done <<EOF
+$chain
+EOF
+  return 0
+}
+
 # Print the verdict for the NEAREST harness process in the parent chain, or
 # nothing when the walk finds none. The nearest match wins, so a worker nested
 # inside another harness resolves to its own harness.
@@ -357,6 +417,9 @@ harness_ancestry() {  # [<pid>]
     case "$pid" in '' | *[!0-9]*) break ;; esac
     [ "$pid" -ge 1 ] || break
   done
+  if [ "$#" -eq 0 ] || [ "${1:-}" = "$$" ]; then
+    harness_ancestry_windows
+  fi
   return 0
 }
 

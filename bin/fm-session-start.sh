@@ -732,7 +732,12 @@ if [ "$LOCK_RC" -ne 0 ]; then
     printf '%s\n' "$BAR"
   }
 fi
-REBUILDING_SESSION_PID=$(fm_harness_ancestry_pid 2>/dev/null || true)
+if [ "$READ_ONLY" -eq 0 ] && [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ]; then
+  IFS= read -r REBUILDING_SESSION_PID < "$STATE/.lock" 2>/dev/null || REBUILDING_SESSION_PID=
+  REBUILDING_SESSION_PID=${REBUILDING_SESSION_PID%$'\r'}
+else
+  REBUILDING_SESSION_PID=$(fm_harness_ancestry_pid 2>/dev/null || true)
+fi
 print_agents_refresh_if_required "$REBUILDING_SESSION_PID"
 
 # --- 1b. home role -------------------------------------------------------
@@ -750,10 +755,20 @@ if [ "$READ_ONLY" -eq 0 ]; then
   fi
   fm_trace_context_session_start "$CONFIG" "$STATE/.trace-context-effective"
   # A full locked start publishes this home's current structured summary.
-  # Publication is side-band and best-effort, so it can never change the
-  # session-start result. A context re-emit is not another session start.
+  # Publication is side-band and best-effort, so run it detached off the
+  # blocking startup path (unless FM_HOME_SUMMARY_SYNC=1 requests inline wait);
+  # its own single-writer lock, deadline, atomic publish, and failure log remain
+  # authoritative. A context re-emit is not another session start.
   if [ "$REEMIT" -eq 0 ]; then
-    "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+    if [ "${FM_HOME_SUMMARY_SYNC:-0}" = 1 ]; then
+      "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+    else
+      _fm_hs_mon=0
+      case $- in *m*) _fm_hs_mon=1 ;; esac
+      set -m 2>/dev/null || true
+      FM_HOME_SUMMARY_IF_IDLE=1 nohup "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >/dev/null 2>&1 &
+      [ "$_fm_hs_mon" -eq 1 ] || set +m 2>/dev/null || true
+    fi
   fi
   # Every network call and the potentially slow inactive-outcome startup scan
   # are launched HERE, detached and bounded, so they run concurrently with the

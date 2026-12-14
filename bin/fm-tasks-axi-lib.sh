@@ -97,12 +97,22 @@ fm_tasks_axi_compatible() {
 fm_tasks_axi_compatible_probe() {
   local parts major minor patch extra
   local min_major min_minor min_patch min_extra
-  local missing
+  local missing update_pid mv_pid update_ok=1 mv_ok=1
   # Every failing path leaves the version reason behind, so a caller rendering
   # the requirement text never derives it a second time; the passing path below
   # replaces it with the capability result.
   FM_TASKS_AXI_CHECK_REASON_MEMO=version
-  parts=$(fm_tasks_axi_version_parts) || return 1
+  command -v tasks-axi >/dev/null 2>&1 || return 1
+  # Run the two capability probes concurrently with --version; each is a full
+  # Node launch through an npm shim on Windows, and every child is reaped before
+  # returning.
+  fm_tasks_axi_update_has_archive_body &
+  update_pid=$!
+  fm_tasks_axi_mv_has_multi_id &
+  mv_pid=$!
+  parts=$(fm_tasks_axi_version_parts) || parts=
+  wait "$update_pid" || update_ok=0
+  wait "$mv_pid" || mv_ok=0
   [ -n "$parts" ] || return 1
   IFS=' ' read -r major minor patch extra <<< "$parts"
   # An unparseable version is incompatible, never assumed current, so a
@@ -113,11 +123,9 @@ fm_tasks_axi_compatible_probe() {
   if [ "$major" -gt "$min_major" ] ||
     { [ "$major" -eq "$min_major" ] && [ "$minor" -gt "$min_minor" ]; } ||
     { [ "$major" -eq "$min_major" ] && [ "$minor" -eq "$min_minor" ] && [ "$patch" -ge "$min_patch" ]; }; then
-    # Both probes run before either result decides the verdict, so the reason
-    # names every missing capability rather than the first one reached.
     missing=
-    fm_tasks_axi_update_has_archive_body || missing=update-archive-body
-    fm_tasks_axi_mv_has_multi_id || missing="${missing:+$missing,}mv-multi-id"
+    [ "$update_ok" -eq 1 ] || missing=update-archive-body
+    [ "$mv_ok" -eq 1 ] || missing="${missing:+$missing,}mv-multi-id"
     if [ -n "$missing" ]; then
       FM_TASKS_AXI_CHECK_REASON_MEMO=$missing
       return 1

@@ -21,15 +21,15 @@
 # cursor-agent and the far-too-generic legacy alias `agent`, and it runs as a
 # bundled node script. bin/fm-cursor-lib.sh is the fleet's single owner of that
 # decision, so this file delegates to it rather than widening the name match.
-_FM_SESSION_LOCK_LIB_DIR=${BASH_SOURCE[0]%/*}
-[ "$_FM_SESSION_LOCK_LIB_DIR" != "${BASH_SOURCE[0]}" ] || _FM_SESSION_LOCK_LIB_DIR=.
+_FM_SESSION_LOCK_SCRIPT_DIR=${BASH_SOURCE[0]%/*}
+[ "$_FM_SESSION_LOCK_SCRIPT_DIR" != "${BASH_SOURCE[0]}" ] || _FM_SESSION_LOCK_SCRIPT_DIR=.
+_FM_LOCK_UNAME=${_FM_UNAME:-$(uname -s 2>/dev/null || true)}
 # shellcheck source=bin/fm-cursor-lib.sh
-. "${_FM_SESSION_LOCK_LIB_DIR:-/}/fm-cursor-lib.sh"
+. "${_FM_SESSION_LOCK_SCRIPT_DIR:-/}/fm-cursor-lib.sh"
 # shellcheck source=bin/fm-omp-process-lib.sh
-. "${_FM_SESSION_LOCK_LIB_DIR:-/}/fm-omp-process-lib.sh"
+. "${_FM_SESSION_LOCK_SCRIPT_DIR:-/}/fm-omp-process-lib.sh"
 # shellcheck source=bin/fm-agy-process-lib.sh
-. "${_FM_SESSION_LOCK_LIB_DIR:-/}/fm-agy-process-lib.sh"
-unset _FM_SESSION_LOCK_LIB_DIR
+. "${_FM_SESSION_LOCK_SCRIPT_DIR:-/}/fm-agy-process-lib.sh"
 
 # Known harness command names; extend when a new adapter is verified. omp and
 # agy are anchored exactly like pi: their process names are the bare words `omp`
@@ -148,25 +148,64 @@ fm_ps_ppid() {  # <pid> -> parent pid
 #      also covers the bun-package install whose process name is `bun`.
 #   6. agy's structural identity, owned by bin/fm-agy-process-lib.sh, which
 #      covers the `antigravity` and sandbox-init `exe` process names.
+_fm_lock_basename_to() {  # <outvar> <path>
+  local p=$2
+  while [ "${p%/}" != "$p" ] && [ -n "${p%/}" ]; do
+    p=${p%/}
+  done
+  case "$p" in
+    /) printf -v "$1" '/' ;;
+    *) printf -v "$1" '%s' "${p##*/}" ;;
+  esac
+}
+
+_fm_lock_lower_to() {  # <outvar> <text>
+  if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ]; then
+    printf -v "$1" '%s' "${2,,}"
+  else
+    printf -v "$1" '%s' "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
+  fi
+}
+
+_fm_lock_ere_matches() {  # <text> <ere>
+  [ -n "$1" ] || return 1
+  case "$1" in
+    *$'\n'*) printf '%s' "$1" | grep -qE "$2" ;;
+    *) [[ $1 =~ $2 ]] ;;
+  esac
+}
+
+_fm_harness_path_name_to() {  # <outvar> <path>
+  local path=$2 name
+  [ -n "$path" ] || return 1
+  for name in "${FM_HARNESS_NAMES[@]}"; do
+    case "/$path/" in
+      */"$name"/*) printf -v "$1" '%s' "$name"; return 0 ;;
+    esac
+  done
+  return 1
+}
+
 FM_HARNESS_IS_CLAUDE=0
 fm_harness_process_matches() {  # <comm> <args> [argv0]
   local comm=$1 args=$2 real_argv0=${3:-} base argv0 name
   FM_HARNESS_IS_CLAUDE=0
   fm_omp_daemon_worker "$args" && return 1
-  base=$(basename -- "$comm" | tr '[:upper:]' '[:lower:]')
-  if printf '%s' "$base" | grep -qE "$FM_HARNESS_RE"; then
+  _fm_lock_basename_to base "$comm"
+  _fm_lock_lower_to base "$base"
+  if _fm_lock_ere_matches "$base" "$FM_HARNESS_RE"; then
     case "$base" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
     return 0
   fi
   argv0=${args%% *}
-  if name=$(fm_harness_path_name "$comm") || name=$(fm_harness_path_name "$argv0"); then
+  if _fm_harness_path_name_to name "$comm" || _fm_harness_path_name_to name "$argv0"; then
     case "$name" in claude) FM_HARNESS_IS_CLAUDE=1 ;; esac
     return 0
   fi
   # Bare interpreter (e.g. node): match the harness name in its script path.
   case "$comm" in
     *node*|*python*)
-      if printf '%s' "$args" | grep -qE "$FM_HARNESS_RE"; then
+      if _fm_lock_ere_matches "$args" "$FM_HARNESS_RE"; then
         case "$args" in *claude*) FM_HARNESS_IS_CLAUDE=1 ;; esac
         return 0
       fi
@@ -203,7 +242,7 @@ FM_WIN_PID_PREFIX='win:'
 
 # True on a Cygwin-family userspace, where the boundary above applies.
 fm_win_boundary_applies() {
-  case "$(uname -s 2>/dev/null)" in
+  case "$_FM_LOCK_UNAME" in
     CYGWIN*|MINGW*|MSYS*) return 0 ;;
   esac
   return 1
@@ -246,7 +285,10 @@ fm_session_pid_valid() {  # <value>
 # C:\claude-notes\tool.exe would read as a harness process.
 fm_win_normalize_command() {  # <windows path>
   local path=${1//\\//}
-  printf '%s' "${path%.exe}"
+  case "$path" in
+    *.[eE][xX][eE]) path=${path%????} ;;
+  esac
+  printf '%s' "$path"
 }
 
 # Print the normalized executable path of live Windows process $1, or return 1.
@@ -264,7 +306,11 @@ fm_win_command() {  # <winpid>
     *WINPID*) ;;
     *) return 2 ;;
   esac
-  out=$(printf '%s\n' "$table" | awk -v w="$winpid" '$4 == w { for (i = 8; i <= NF; i++) printf "%s%s", (i > 8 ? " " : ""), $i; exit }')
+  out=$(printf '%s\n' "$table" | awk -v w="$winpid" '$4 == w {
+    start = ($7 ~ /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$/ ? 9 : 8)
+    for (i = start; i <= NF; i++) printf "%s%s", (i > start ? " " : ""), $i
+    exit
+  }')
   [ -n "$out" ] || return 1
   fm_win_normalize_command "$out"
 }
@@ -302,6 +348,94 @@ FM_WIN_HARNESS_PID_VARS=(CLAUDE_PID)
 # harness by the same rules every other platform uses. A value that is absent,
 # malformed, stale, or naming a non-harness process is discarded rather than
 # used, so a wrong or recycled pid fails closed instead of binding the lock.
+# Pure-Bash walk of MSYS /proc to find the WINPID of the topmost MSYS shell,
+# where native Windows parentage begins. Zero subprocesses on Git Bash.
+fm_win_msys_top_winpid() {
+  local proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
+  local cur=$$ hop=0 ppid winpid boundary=0
+  if [ -r "$proc_root/$cur/winpid" ] && [ -r "$proc_root/$cur/ppid" ]; then
+    while [ "$hop" -lt 16 ]; do
+      IFS= read -r ppid < "$proc_root/$cur/ppid" 2>/dev/null || break
+      IFS= read -r winpid < "$proc_root/$cur/winpid" 2>/dev/null || break
+      ppid=${ppid%$'\r'}
+      winpid=${winpid%$'\r'}
+      case "$ppid" in
+        0|1) boundary=1; break ;;
+        ''|*[!0-9]*) break ;;
+      esac
+      cur=$ppid
+      hop=$((hop + 1))
+    done
+    if [ "$boundary" -eq 1 ]; then
+      case "$winpid" in ''|*[!0-9]*) ;; *) printf '%s\n' "$winpid"; return 0 ;; esac
+    fi
+  fi
+  return 1
+}
+
+# Walk the Windows parent-process chain starting at native WINPID $1 using
+# bin/fm-win-ancestry.py (Win32 Toolhelp32 + GetProcessTimes creation-time
+# monotonicity check to reject recycled PIDs), falling back to PowerShell only
+# when python3 is unavailable.
+fm_win_process_chain() {  # <winpid>
+  local winpid=$1 helper out
+  case "$winpid" in ''|*[!0-9]*) return 1 ;; esac
+  helper="$_FM_SESSION_LOCK_SCRIPT_DIR/fm-win-ancestry.py"
+  if [ -r "$helper" ] && command -v python3 >/dev/null 2>&1; then
+    out=$(python3 "$helper" "$winpid" 2>/dev/null | tr -d '\r') || out=
+    [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
+  fi
+  command -v powershell >/dev/null 2>&1 || return 1
+  # shellcheck disable=SC2016 # Single-quoted PowerShell script interpreted by powershell.exe.
+  out=$(FM_WINPID=$winpid powershell -NoProfile -Command '
+    $p = [int]$env:FM_WINPID
+    $processes = @{}
+    Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
+      $processes[[int]$_.ProcessId] = $_
+    }
+    $childCreated = $null
+    for ($i = 0; $i -lt 16 -and $p; $i++) {
+      $proc = $processes[$p]
+      if (-not $proc) { break }
+      if ($childCreated -and $proc.CreationDate -and ($proc.CreationDate -gt $childCreated)) { break }
+      $exe = if ($proc.ExecutablePath) { $proc.ExecutablePath } else { $proc.Name }
+      Write-Output ($proc.ProcessId.ToString() + "`t" + $exe)
+      if ($proc.CreationDate) { $childCreated = $proc.CreationDate }
+      $p = [int]$proc.ParentProcessId
+    }
+  ' 2>/dev/null | tr -d '\r') || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+}
+
+# Fallback native Windows parent-chain walk for harnesses that do not export
+# CLAUDE_PID (for example agy, codex, or cursor). Emits tagged win:<pid> lines.
+fm_win_walk_ancestry_pids() {
+  local start_winpid chain pid raw_exe comm extending=0 printed=0
+  if [ -n "${FM_TEST_WIN_START:-}" ]; then
+    start_winpid=$FM_TEST_WIN_START
+  else
+    start_winpid=$(fm_win_msys_top_winpid) || return 1
+  fi
+  chain=$(fm_win_process_chain "$start_winpid") || return 1
+  while IFS=$'\t' read -r pid raw_exe; do
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    [ -n "$raw_exe" ] || continue
+    comm=$(fm_win_normalize_command "$raw_exe")
+    if fm_harness_process_matches "$comm" "$comm" "$comm"; then
+      printf '%s%s\n' "$FM_WIN_PID_PREFIX" "$pid"
+      printed=1
+      [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ] || break
+      extending=1
+    elif [ "$extending" -eq 1 ]; then
+      break
+    fi
+  done <<EOF
+$chain
+EOF
+  [ "$printed" -eq 1 ]
+}
+
 fm_win_harness_ancestry_pids() {
   local var winpid comm
   for var in "${FM_WIN_HARNESS_PID_VARS[@]}"; do
@@ -317,7 +451,7 @@ fm_win_harness_ancestry_pids() {
     printf '%s%s\n' "$FM_WIN_PID_PREFIX" "$winpid"
     return 0
   done
-  return 1
+  fm_win_walk_ancestry_pids
 }
 
 # --- one field reader, ps primary, ps-free route as fallback -----------------
@@ -503,9 +637,57 @@ fm_proc_info() {  # <pid>
   return 0
 }
 
+# Zero-fork Cygwin/Git Bash /proc/<pid>/{exename,ppid,cmdline} reader.
+# Linux /proc has neither exename nor ppid, so this only answers on Cygwin-family
+# hosts (and returns 1 cleanly when FM_PROC_ROOT_OVERRIDE points to an empty dir
+# or when the pid is gone/unreadable, falling back to ps).
+_fm_cygwin_proc_info() {  # <pid>
+  local pid=$1 proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
+  local comm ppid element args=''
+  local -a argv=()
+  local count=0
+  [ -r "$proc_root/$pid/exename" ] && [ -r "$proc_root/$pid/ppid" ] && [ -r "$proc_root/$pid/cmdline" ] || return 1
+  IFS= read -r ppid < "$proc_root/$pid/ppid" 2>/dev/null || return 1
+  ppid=${ppid%$'\r'}
+  case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+  IFS= read -r comm < "$proc_root/$pid/exename" 2>/dev/null || return 1
+  comm=${comm%$'\r'}
+  while IFS= read -r -d '' element; do
+    argv[count]=$element
+    count=$((count + 1))
+  done < "$proc_root/$pid/cmdline" 2>/dev/null || true
+  if [ -n "$element" ]; then
+    argv[count]=$element
+    count=$((count + 1))
+  fi
+  while [ "$count" -gt 0 ] && [ -z "${argv[$((count - 1))]}" ]; do
+    unset 'argv[count - 1]'
+    count=$((count - 1))
+  done
+  if [ "$count" -gt 0 ]; then
+    local IFS=' '
+    args="${argv[*]}"
+  fi
+  FM_PROC_COMM=$comm
+  FM_PROC_ARGS=$args
+  FM_PROC_PPID=$ppid
+  return 0
+}
+
 _fm_proc_info_fields() {  # <pid>
   local pid=$1 rc=0 out comm args ppid
   FM_PROC_COMM='' FM_PROC_ARGS='' FM_PROC_PPID=''
+  if fm_win_boundary_applies; then
+    if _fm_cygwin_proc_info "$pid"; then
+      return 0
+    fi
+    # On real Cygwin/MSYS /proc (no override), a missing /proc/<pid> proves
+    # that MSYS pid does not exist (including synthetic root pid 1), avoiding
+    # expensive ps/awk fallbacks on every terminated ancestry walk.
+    if [ -z "${FM_PROC_ROOT_OVERRIDE:-}" ] && [ -d "/proc/$$" ] && [ ! -d "/proc/$pid" ]; then
+      return 1
+    fi
+  fi
   out=$(ps -o comm= -p "$pid" 2>/dev/null) || rc=$?
   case $rc in
     0) ;;

@@ -71,6 +71,21 @@ fm_current_pid() {  # [output-variable]
   fi
 }
 
+# Read a small record file into the named variable exactly as
+# var=$(cat <path> 2>/dev/null || true) would - the whole content with trailing
+# newlines dropped, empty when unreadable - without a child process.
+fm_read_file_into() {  # <output-variable> <path>
+  local __fm_read_content=
+  if { IFS= read -r -d '' __fm_read_content < "$2"; } 2>/dev/null; then
+    __fm_read_content=$(cat "$2" 2>/dev/null || true)
+  else
+    while [ "${__fm_read_content%$'\n'}" != "$__fm_read_content" ]; do
+      __fm_read_content=${__fm_read_content%$'\n'}
+    done
+  fi
+  printf -v "$1" '%s' "$__fm_read_content"
+}
+
 # Fork-free stand-in for `$(date +%s)` on the watcher, drain, and lock paths
 # that read the clock every cycle.
 # EPOCHREALTIME (Bash 5.0+) reads the realtime clock like date; printf's
@@ -625,7 +640,7 @@ fm_lock_prepare_owner() {
   local ownerdir=$1 mypid back
   fm_current_pid mypid || return 1
   printf '%s\n' "$mypid" > "$ownerdir/pid" 2>/dev/null || return 1
-  back=$(cat "$ownerdir/pid" 2>/dev/null || true)
+  fm_read_file_into back "$ownerdir/pid"
   [ "$back" = "$mypid" ] || return 1
   if [ "$_FM_LOCK_SELF_START_PID" != "$mypid" ]; then
     _FM_LOCK_SELF_START=$(fm_pid_start_time "$mypid" 2>/dev/null || true)
@@ -740,7 +755,7 @@ fm_lock_claim() {
     fm_lock_discard_owner "$ownerdir"
     return 1
   fi
-  back=$(cat "$ownerdir/pid" 2>/dev/null || true)
+  fm_read_file_into back "$ownerdir/pid"
   if [ "$back" != "$mypid" ]; then
     fm_lock_discard_owner "$ownerdir"
     return 1
@@ -1569,7 +1584,7 @@ fm_lock_try_acquire() {
   fi
 
   fm_current_pid current || return 1
-  pid=$(cat "$lockdir/pid" 2>/dev/null || true)
+  fm_read_file_into pid "$lockdir/pid"
   if [ -n "$pid" ] && [ "$pid" = "$current" ]; then
     # The recorded holder is THIS very process. Single-threaded bash can only
     # observe that when an interrupting trap abandoned the frame that held the
@@ -1846,14 +1861,14 @@ fm_lock_release() {
   if [ -L "$lockdir" ]; then
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
     [ -n "$ownerdir" ] || return 0
-    pid=$(cat "$ownerdir/pid" 2>/dev/null || true)
+    fm_read_file_into pid "$ownerdir/pid"
     [ "$pid" = "$current" ] || return 0
     fm_lock_points_to_owner "$lockdir" "$ownerdir" || return 0
     rm -f "$lockdir" 2>/dev/null || return 0
     fm_lock_discard_owner "$ownerdir"
     return 0
   fi
-  pid=$(cat "$lockdir/pid" 2>/dev/null || true)
+  fm_read_file_into pid "$lockdir/pid"
   [ "$pid" = "$current" ] || return 0
   fm_lock_clean_known_files "$lockdir"
   rmdir "$lockdir" 2>/dev/null || true
